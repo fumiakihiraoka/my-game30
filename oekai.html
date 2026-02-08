@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Perfect Mobile Simulacra</title>
+    <style>
+        /* スマホのあらゆる標準動作（スクロール・拡大・長押しメニュー）を封印 */
+        * { 
+            touch-action: none !important; 
+            -webkit-user-select: none; 
+            -webkit-touch-callout: none;
+        }
+        body, html { 
+            margin: 0; padding: 0; width: 100%; height: 100%; 
+            overflow: hidden; position: fixed; background: #fff;
+        }
+        
+        #menu { 
+            position: absolute; top: 10px; right: 10px; 
+            background: rgba(0,0,0,0.85); color: white; 
+            padding: 12px; border-radius: 12px; z-index: 1000; width: 160px;
+        }
+        #menu.closed { transform: translateX(190px); }
+        #menuToggle { 
+            position: absolute; left: -45px; top: 0; 
+            background: #000; color: #fff; border: none; 
+            width: 45px; height: 45px; border-radius: 10px 0 0 10px;
+            font-size: 20px;
+        }
+
+        svg { width: 100%; height: 100%; display: block; background: #fff; }
+        .creature-group { cursor: move; }
+        .outline { fill: none; stroke: #4caf50; stroke-width: 2; stroke-dasharray: 4; pointer-events: none; opacity: 0; }
+        
+        button { 
+            padding: 12px; margin: 5px 0; width: 100%; 
+            border-radius: 8px; border: none; background: #444; 
+            color: white; font-size: 14px; font-weight: bold;
+        }
+        .active { background: #4caf50 !important; }
+        
+        #collectionBox { 
+            position: absolute; bottom: 0; width: 100%; 
+            background: #f0f0f0; border-top: 2px solid #ccc; z-index: 900; 
+            transition: 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        #collectionBox.closed { transform: translateY(140px); }
+        #collToggle { 
+            width: 130px; height: 35px; background: #f0f0f0; 
+            margin: -35px auto 0; border: 2px solid #ccc; border-bottom: none;
+            border-radius: 12px 12px 0 0; display: block; font-weight: bold;
+        }
+        #collection { height: 120px; display: flex; gap: 10px; padding: 10px; overflow-x: auto; }
+        .card { 
+            min-width: 90px; background: #fff; border-radius: 8px; 
+            padding: 8px; text-align: center; border: 1px solid #ccc; 
+            font-size: 12px; flex-shrink: 0; box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+        
+        .living { animation: jiggle 0.5s infinite; }
+        .mouth-living { animation: pulse 0.7s infinite; }
+        @keyframes jiggle { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
+        @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.1, 0.95); } }
+    </style>
+</head>
+<body>
+
+<div id="menu">
+    <button id="menuToggle" onclick="document.getElementById('menu').classList.toggle('closed')">⚙️</button>
+    <button id="penBtn" class="active" onclick="mode='pen'; updateBtns()">🖋️ 描く</button>
+    <button id="moveBtn" onclick="mode='move'; updateBtns()">🖐️ 動かす</button>
+    <button onclick="undo()" style="background:#555;">↩️ 戻す</button>
+    <input type="text" id="nameInput" placeholder="なまえ" style="width:85%; padding:8px; margin:5px 0; border-radius:5px; border:none;">
+    <button onclick="packageAndSave()" style="background:#4caf50;">💾 保存</button>
+</div>
+
+<svg id="svgCanvas"><g id="mainLayer"></g></svg>
+
+<div id="collectionBox" class="closed">
+    <button id="collToggle" onclick="document.getElementById('collectionBox').classList.toggle('closed')">📦 倉庫</button>
+    <div id="collection"></div>
+</div>
+
+<script>
+    const svg = document.getElementById('svgCanvas');
+    const mainLayer = document.getElementById('mainLayer');
+    const collection = document.getElementById('collection');
+    let mode = 'pen', drawing = false, dragging = false;
+    let currentPath = null, activeGroup = null;
+    let startPos = {x: 0, y: 0}, initialOffset = {x: 0, y: 0};
+    let strokes = [];
+
+    function updateBtns() {
+        document.getElementById('penBtn').className = mode === 'pen' ? 'active' : '';
+        document.getElementById('moveBtn').className = mode === 'move' ? 'active' : '';
+    }
+
+    function getXY(e) {
+        const t = e.touches ? e.touches[0] : e;
+        return { x: t.clientX, y: t.clientY };
+    }
+
+    const onStart = (e) => {
+        // スマホのスクロールを徹底的に防ぐ
+        if (e.cancelable) e.preventDefault();
+        
+        const p = getXY(e);
+        if (mode === 'move') {
+            const group = e.target.closest('.creature-group');
+            if (group) {
+                dragging = true; activeGroup = group;
+                startPos = p;
+                const transform = group.getAttribute('transform') || 'translate(0,0)';
+                const match = transform.match(/translate\(([^, ]+)[, ]+([^)]+)\)/);
+                initialOffset = { x: match ? parseFloat(match[1]) : 0, y: match ? parseFloat(match[2]) : 0 };
+                mainLayer.appendChild(group);
+            }
+        } else {
+            drawing = true;
+            currentPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            currentPath.setAttribute("fill", "none");
+            currentPath.setAttribute("stroke", "#333");
+            currentPath.setAttribute("stroke-width", "8");
+            currentPath.setAttribute("stroke-linecap", "round");
+            currentPath.setAttribute("d", `M ${p.x} ${p.y}`);
+            mainLayer.appendChild(currentPath);
+        }
+    };
+
+    const onMove = (e) => {
+        if (e.cancelable) e.preventDefault();
+        if (!drawing && !dragging) return;
+        
+        const p = getXY(e);
+        if (drawing) {
+            currentPath.setAttribute("d", currentPath.getAttribute("d") + ` L ${p.x} ${p.y}`);
+        } else if (dragging && activeGroup) {
+            const scaleMatch = activeGroup.getAttribute('transform').match(/scale\([^)]+\)/);
+            const scaleStr = scaleMatch ? ' ' + scaleMatch[0] : '';
+            activeGroup.setAttribute("transform", `translate(${initialOffset.x + (p.x - startPos.x)}, ${initialOffset.y + (p.y - startPos.y)})${scaleStr}`);
+        }
+    };
+
+    const onEnd = (e) => {
+        if (drawing) {
+            drawing = false;
+            strokes.push(currentPath);
+            checkSimulacra();
+        }
+        dragging = false; activeGroup = null;
+    };
+
+    // スマホ特有のバグを回避するため、passive: false を明示的に指定してイベント登録
+    svg.addEventListener('touchstart', onStart, { passive: false });
+    svg.addEventListener('touchmove', onMove, { passive: false });
+    svg.addEventListener('touchend', onEnd, { passive: false });
+    
+    // PC対応
+    svg.addEventListener('mousedown', onStart);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onEnd);
+
+    function checkSimulacra() {
+        if (strokes.length < 3) return;
+        const last3 = strokes.slice(-3);
+        const b = last3.map(s => s.getBBox());
+        const pts = b.map(rect => ({x: rect.x + rect.width/2, y: rect.y + rect.height/2})).sort((a,b) => a.y - b.y);
+        if (Math.abs(pts[0].x - pts[1].x) < 200 && (pts[2].y - pts[0].y) > 20) {
+            last3.forEach((p, i) => {
+                p.classList.add(i < 2 ? 'living' : 'mouth-living');
+                p.style.transformOrigin = `${pts[i].x}px ${pts[i].y}px`;
+            });
+        }
+    }
+
+    function packageAndSave() {
+        const name = document.getElementById('nameInput').value || "ななし";
+        const els = Array.from(mainLayer.children).filter(el => !el.classList.contains('outline'));
+        if (!els.length) return;
+        
+        const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        g.setAttribute("class", "creature-group");
+        g.setAttribute("transform", "translate(0,0)");
+        
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("class", "outline");
+        g.appendChild(rect);
+        els.forEach(el => g.appendChild(el));
+        
+        const b = g.getBBox();
+        rect.setAttribute("x", b.x-10); rect.setAttribute("y", b.y-10);
+        rect.setAttribute("width", b.width+20); rect.setAttribute("height", b.height+20);
+
+        const content = g.innerHTML;
+        const box = b;
+
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `<strong>${name}</strong><br>召喚する`;
+        card.onclick = () => {
+            const clone = document.createElementNS("http://www.w3.org/2000/svg", "g");
+            clone.setAttribute("class", "creature-group");
+            clone.innerHTML = content;
+            const tx = window.innerWidth/2 - (box.x + box.width/2)*0.5;
+            const ty = window.innerHeight/3 - (box.y + box.height/2)*0.5;
+            clone.setAttribute("transform", `translate(${tx},${ty}) scale(0.5)`);
+            mainLayer.appendChild(clone);
+            mode = 'move'; updateBtns();
+            document.getElementById('collectionBox').classList.add('closed');
+        };
+        collection.appendChild(card);
+        mainLayer.innerHTML = ''; strokes = [];
+        document.getElementById('nameInput').value = '';
+        document.getElementById('collectionBox').classList.remove('closed');
+    }
+
+    function undo() { if (mainLayer.lastChild) mainLayer.lastChild.remove(); strokes.pop(); }
+</script>
+</body>
+</html>
